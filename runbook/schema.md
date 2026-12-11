@@ -43,12 +43,16 @@ A file contains a single runbook. A typical repository has one directory per tea
 | `spec.alerts[].match` | No | Alert labels to match (e.g. `alertname`, `namespace`); max 20 rules. Without alerts, the runbook is available only from the dashboard |
 | `spec.target.clusters.matchLabels` | Yes | Labels of the registered clusters (e.g. `env: prod`) |
 | `spec.target.namespace` | For restart and scale | Namespace name |
-| `spec.target.deployment` | For restart and scale | Deployment name |
+| `spec.target.deployment` | For restart and scale, one of the three | Deployment name |
+| `spec.target.statefulset` | For restart and scale, one of the three | StatefulSet name |
+| `spec.target.daemonset` | For restart only, one of the three | DaemonSet name (a DaemonSet has no replica count, so it cannot be scaled) |
 | `spec.target.nodes.matchLabels` | For cordon, uncordon, drain | Labels of the nodes the action is allowed on |
 | `spec.action.type` | Yes | `rollout-restart`, `scale`, `cordon`, `uncordon`, `drain` |
 | `spec.action.params` | For scale; optional for drain | Scale: `min` and `max` replicas (0–1000). Drain: `timeoutSeconds` (30–3600, default 600), `deleteEmptyDirData` (default false) |
 | `spec.approval` | Yes | `single` or `two-person` |
 | `spec.cooldown` | No | Duration such as `30s`, `10m`, `1h`; minimum 1 minute |
+
+Restart and scale act on exactly one workload in `namespace`: a Deployment, a StatefulSet or a DaemonSet (restart only). The cluster's local policy allows Deployments only unless its team adds the other kinds.
 
 For scale the user picks the number of replicas in the app, but only between `min` and `max`. For drain, `deleteEmptyDirData` is false by default because deleting `emptyDir` volumes can lose temporary data.
 
@@ -60,7 +64,7 @@ Validation has two levels: a JSON Schema (draft 2020-12) for structure and value
 
 - No additional fields anywhere, so a runbook cannot contain unexpected commands or parameters.
 - The action schema is chosen based on `type`, so the error names the wrong field instead of a generic "no schema matches".
-- Consistency between action and target: restart and scale require `namespace` and `deployment` and forbid `nodes`; cordon, uncordon and drain require `nodes` and forbid `namespace` and `deployment`.
+- Consistency between action and target: restart and scale require `namespace` and exactly one of `deployment`, `statefulset`, `daemonset`, and forbid `nodes`; scale forbids `daemonset`; cordon, uncordon and drain require `nodes` and forbid `namespace` and the workload fields.
 - Names and labels follow the Kubernetes rules (DNS names, label keys and values).
 
 **Semantic checks:**
@@ -75,13 +79,15 @@ Cases used to test the schema, all rejected with the error shown:
 | --- | --- |
 | `command` field added to a rollout-restart | `spec.action`: additional field not allowed (`command`) |
 | `delete-namespace` action | `spec.action.type`: value not among the allowed ones |
-| Scale on `nodes` instead of a deployment | `spec.target`: `namespace` and `deployment` missing, `nodes` not allowed |
+| Scale on `nodes` instead of a deployment | `spec.target`: `namespace` and a workload missing, `nodes` not allowed |
+| Scale on a DaemonSet | `spec.target`: `daemonset` not allowed |
+| Restart naming a Deployment and a StatefulSet | `spec.target`: more than one workload |
 | Drain on a namespace | `spec.target`: `nodes` missing, `namespace` not allowed |
 | Scale with `min: 8`, `max: 3` and cooldown `10s` | Min greater than max; cooldown below the minimum |
 | Name `Payments_API` and approval `always` | Invalid name; approval not among the allowed ones |
 | Two files with the same `metadata.name` | Name already used in the first file |
 
-Three valid runbooks (restart with two-person approval, scale with limits, drain on staging nodes) pass without errors. The script exits with code 1 when at least one runbook is invalid, so it can simply be added to the pipeline.
+Five valid runbooks (restart with two-person approval, scale with limits, restart of a DaemonSet, scale of a StatefulSet, drain on staging nodes) pass without errors. The script exits with code 1 when at least one runbook is invalid, so it can simply be added to the pipeline.
 
 ## Where the checks happen
 
@@ -91,13 +97,13 @@ The same runbook is checked in three places, and each one blocks a different kin
 | --- | --- | --- |
 | Repository CI | On every pull request | Schema and semantic checks; the merge is blocked if they fail |
 | Backend | When syncing from the repository and on every request from the app | The schema again (an invalid runbook is discarded and reported); user-chosen parameters within the limits; the user's permissions on the cluster; cooldown |
-| Agent | Before running | The cluster's local policy: action types, namespaces and limits allowed by the team that runs the cluster |
+| Agent | Before running | The cluster's local policy: action types, workload kinds, namespaces and limits allowed by the team that runs the cluster |
 
 The backend uses the same `runbook.schema.json` file as the CI, so the rules cannot diverge. The schema has a versioned `$id` (`runbook-v1.json`): an incompatible change will require `apiVersion: .../v2`, and the backend will accept both versions during the transition.
 
 ## Open questions
 
 - Are selectors more expressive than `matchLabels` needed (for example `matchExpressions` with `In` and `NotIn`)? For the MVP equality is enough.
-- A runbook on several deployments (for example all those with a given label) instead of a single one: useful, but it widens the blast radius.
+- A runbook on several workloads (for example all those with a given label) instead of a single one: useful, but it widens the blast radius.
 - Is there one runbook repository per organization or one per team? It changes how the backend handles duplicate names and edit permissions.
 - Some schema messages are still technical (for example "should not be valid under"): the script could rewrite them into readable messages before showing them.

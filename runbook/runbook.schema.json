@@ -45,6 +45,8 @@
             "clusters": { "$ref": "#/$defs/selector" },
             "namespace": { "$ref": "#/$defs/dnsLabel" },
             "deployment": { "$ref": "#/$defs/dnsSubdomain" },
+            "statefulset": { "$ref": "#/$defs/dnsSubdomain" },
+            "daemonset": { "$ref": "#/$defs/dnsSubdomain" },
             "nodes": { "$ref": "#/$defs/selector" }
           }
         },
@@ -77,8 +79,28 @@
           "then": {
             "properties": {
               "target": {
-                "required": ["namespace", "deployment"],
-                "not": { "required": ["nodes"] }
+                "required": ["namespace"],
+                "anyOf": [{ "required": ["deployment"] }, { "required": ["statefulset"] }, { "required": ["daemonset"] }],
+                "not": {
+                  "anyOf": [
+                    { "required": ["nodes"] },
+                    { "required": ["deployment", "statefulset"] },
+                    { "required": ["deployment", "daemonset"] },
+                    { "required": ["statefulset", "daemonset"] }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "action": { "properties": { "type": { "const": "scale" } } } }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "not": { "required": ["daemonset"] }
               }
             }
           }
@@ -91,7 +113,14 @@
             "properties": {
               "target": {
                 "required": ["nodes"],
-                "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["deployment"] }] }
+                "not": {
+                  "anyOf": [
+                    { "required": ["namespace"] },
+                    { "required": ["deployment"] },
+                    { "required": ["statefulset"] },
+                    { "required": ["daemonset"] }
+                  ]
+                }
               }
             }
           }

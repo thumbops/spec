@@ -134,6 +134,9 @@ paths:
                 cordon: false
                 uncordon: false
                 drain: false
+              workload_permissions:
+                rollout-restart: { Deployment: true, StatefulSet: true, DaemonSet: false }
+                scale: { Deployment: true, StatefulSet: true }
               last_action_id: 3b2d6c1e-7f4a-4e8b-9c0d-1a2b3c4d5e6f
       responses:
         '200':
@@ -499,15 +502,37 @@ components:
           description: |
             For each action type, whether the agent's RBAC allows it, from a
             SelfSubjectAccessReview. The app disables in advance the actions
-            that would fail.
+            that would fail. For `rollout-restart` and `scale` it refers to
+            Deployments.
           propertyNames: { $ref: '#/components/schemas/ActionType' }
           additionalProperties: { type: boolean }
+        workload_permissions:
+          type: object
+          description: |
+            Optional. For `rollout-restart` and `scale`, whether the agent's
+            RBAC allows the action on each workload kind (`scale` has no
+            `DaemonSet` entry). An agent that sends it understands the `kind`
+            and `name` params; the backend sends a StatefulSet or DaemonSet
+            action only to an agent that reports that kind as `true` here.
+          properties:
+            rollout-restart: { $ref: '#/components/schemas/WorkloadPermissions' }
+            scale: { $ref: '#/components/schemas/WorkloadPermissions' }
         last_action_id:
           $ref: '#/components/schemas/ActionID'
           description: |
             The most recent action whose result the agent has sent. Actions
             run concurrently, so it is not necessarily the last one received.
             Omitted until the agent has sent a result since it started.
+    WorkloadKind:
+      type: string
+      enum: [Deployment, StatefulSet, DaemonSet]
+      description: |
+        The kind of workload `rollout-restart` and `scale` act on. An agent
+        that receives a kind it does not know answers `rejected`.
+    WorkloadPermissions:
+      type: object
+      propertyNames: { $ref: '#/components/schemas/WorkloadKind' }
+      additionalProperties: { type: boolean }
     HeartbeatResponse:
       type: object
       required: [server_time, poll, min_agent_version]
@@ -562,9 +587,16 @@ components:
           description: 2 minutes after approval. Checked with the backend clock; expired actions are not claimed.
       allOf:
         - if: { properties: { type: { enum: [rollout-restart] } } }
-          then: { properties: { params: { required: [namespace, deployment] } } }
+          then: { properties: { params: { $ref: '#/components/schemas/WorkloadParams' } } }
         - if: { properties: { type: { enum: [scale] } } }
-          then: { properties: { params: { required: [namespace, deployment, replicas] } } }
+          then:
+            properties:
+              params:
+                $ref: '#/components/schemas/WorkloadParams'
+                required: [replicas]
+                not:
+                  required: [kind]
+                  properties: { kind: { const: DaemonSet } }
         - if: { properties: { type: { enum: [cordon, uncordon, drain] } } }
           then: { properties: { params: { required: [node] } } }
     Params:
@@ -574,7 +606,22 @@ components:
         choices. Which fields are required depends on the action type.
       properties:
         namespace: { type: string, minLength: 1 }
-        deployment: { type: string, minLength: 1 }
+        kind:
+          $ref: '#/components/schemas/WorkloadKind'
+          default: Deployment
+          description: '`rollout-restart` and `scale` only. Not `DaemonSet` for `scale`.'
+        name:
+          type: string
+          minLength: 1
+          description: '`rollout-restart` and `scale` only: the name of the workload of kind `kind`.'
+        deployment:
+          type: string
+          minLength: 1
+          description: |
+            The older form of `name`, valid only for a Deployment (`kind`
+            missing or `Deployment`); if `name` is also present they must be
+            equal (the agent checks it: a schema cannot). The backend keeps sending it for Deployments, so agents
+            that predate `kind` still run them.
         node: { type: string, minLength: 1 }
         replicas:
           type: integer
@@ -592,6 +639,16 @@ components:
           default: false
           description: Drain only. The agent's local policy must also allow it.
 
+    WorkloadParams:
+      description: |
+        Params of `rollout-restart` and `scale`: a namespace and a workload,
+        named by `name` or, for a Deployment, by `deployment`.
+      required: [namespace]
+      anyOf:
+        - required: [name]
+        - required: [deployment]
+      if: { required: [deployment] }
+      then: { properties: { kind: { const: Deployment } } }
     Result:
       type: object
       required: [status, started_at, finished_at, message]
