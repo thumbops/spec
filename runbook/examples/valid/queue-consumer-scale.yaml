@@ -1,0 +1,17 @@
+apiVersion: thumbops.mobiletechnologies.cloud/v1
+kind: Runbook
+metadata:
+  name: queue-consumer-scale
+  description: Scale the order queue consumers within safe limits
+  owner: team-orders
+spec:
+  target:
+    clusters:
+      matchLabels: { env: prod }
+    namespace: orders
+    statefulset: order-consumer
+  action:
+    type: scale
+    params: { min: 1, max: 6 }
+  approval: two-person
+  cooldown: 10m

@@ -1,0 +1,18 @@
+apiVersion: thumbops.mobiletechnologies.cloud/v1
+kind: Runbook
+metadata:
+  name: log-shipper-restart
+  description: Restart the log shipper on every node when it stops forwarding
+  owner: team-platform
+spec:
+  alerts:
+    - match: { alertname: LogShipperNotForwarding, namespace: logging }
+  target:
+    clusters:
+      matchLabels: { env: prod }
+    namespace: logging
+    daemonset: fluent-bit
+  action:
+    type: rollout-restart
+  approval: single
+  cooldown: 15m

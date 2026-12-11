@@ -80,11 +80,17 @@ Request:
     "uncordon": false,
     "drain": false
   },
+  "workload_permissions": {
+    "rollout-restart": { "Deployment": true, "StatefulSet": true, "DaemonSet": false },
+    "scale": { "Deployment": true, "StatefulSet": true }
+  },
   "last_action_id": "3b2d..."
 }
 ```
 
-The `permissions` block has one entry per action type and is the result of a `SelfSubjectAccessReview` made by the agent: the app can thus disable in advance the actions that would fail for lack of RBAC.
+The `permissions` block has one entry per action type and is the result of a `SelfSubjectAccessReview` made by the agent: the app can thus disable in advance the actions that would fail for lack of RBAC. For `rollout-restart` and `scale` it refers to Deployments, as before workload kinds existed.
+
+`workload_permissions` (optional) says the same per workload kind for `rollout-restart` and `scale`, which can act on Deployments, StatefulSets and DaemonSets (`scale` not on DaemonSets, so there is no entry for them). An agent that sends it understands the `kind` and `name` parameters (see "Receiving actions"); the backend sends a StatefulSet or DaemonSet action only to an agent that reports that kind as `true` there. An agent that does not send it handles Deployments only.
 
 `last_action_id` is the most recent action whose result the agent has sent. Actions run concurrently (see **Concurrency**), so it is not necessarily the last action received; it is omitted until the agent has sent a result since it started.
 
@@ -136,10 +142,14 @@ Parameters per action type, already resolved by the backend from the runbook and
 
 | Action | Parameters |
 | --- | --- |
-| `rollout-restart` | `namespace`, `deployment` |
-| `scale` | `namespace`, `deployment`, `replicas` (already checked to be between the runbook's `min` and `max`) |
+| `rollout-restart` | `namespace`, `kind` (optional), `name` or `deployment` |
+| `scale` | `namespace`, `kind` (optional, not `DaemonSet`), `name` or `deployment`, `replicas` (already checked to be between the runbook's `min` and `max`) |
 | `cordon`, `uncordon` | `node` |
 | `drain` | `node`, `timeout_seconds` (default 600), `delete_emptydir_data` (default false). The agent never evicts its own pod: it is skipped like DaemonSet pods and reported in the result (`details.agent_pod_left`); the node is cordoned, so the agent moves at its next restart. |
+
+**Workload kinds.** `rollout-restart` and `scale` act on a workload: `kind` is `Deployment` (the default when it is missing), `StatefulSet` or `DaemonSet`, and `name` is its name. `deployment` is the older form of `name` and is valid only for a Deployment: for a Deployment the backend keeps sending `deployment` (it may add `kind` and `name` with the same value), so agents that predate `kind` still run it; for a StatefulSet or a DaemonSet it sends `kind` and `name` and no `deployment`. The agent answers `rejected`, without touching the cluster, when `kind` is one it does not know, when `name` and `deployment` are both present and differ, when `deployment` comes with a `kind` other than `Deployment`, and for a `scale` on a DaemonSet (a DaemonSet runs one pod per eligible node and has no replica count). A runbook can already not express a scale on a DaemonSet, so the last case only guards against a backend error.
+
+A restart uses the same mechanism for every kind: it sets the `kubectl.kubernetes.io/restartedAt` annotation on the pod template. A StatefulSet or a DaemonSet with `updateStrategy: OnDelete` does not replace its pods when the template changes: the agent still writes the annotation, reports `succeeded` and says in `message` and in `details.on_delete: true` that the pods are replaced only when they are deleted. Scaling a StatefulSet down removes its highest-ordinal pods; their PersistentVolumeClaims are kept by Kubernetes unless the StatefulSet's retention policy says otherwise.
 
 In the runbook the drain fields are called `timeoutSeconds` and `deleteEmptyDirData`, as in Kubernetes resources; in the protocol they follow the snake\_case convention of the other messages.
 
@@ -149,7 +159,7 @@ Before running, the agent claims the action with `POST /v1/agent/actions/{id}/cl
 
 The claim responds `200` (empty body) if the action is still valid, `404` if the action is unknown, `409` if it has already been claimed, `410` if it has expired or been canceled; in every case other than `200` the agent discards the action.
 
-**Concurrency.** The agent claims each action as soon as it receives it, then runs it alongside the others, so a long drain does not hold back an action on another target. Actions on the same target (the same node for `cordon`, `uncordon` and `drain`; the same deployment for `rollout-restart` and `scale`) run one at a time, in the order they were received. At most a few actions run at once (4 by default); the others wait. While a claimed action waits for its turn it sends progress whose `message` says what it is waiting for, at least every 30 seconds: this renews its lease, and `409` or `410` to it make the agent discard the action without running it and send no result. If the agent stops while a claimed action is still waiting, the action is not run and no result is sent: the backend expires it when the lease runs out. A `401` seen by any action stops the whole agent.
+**Concurrency.** The agent claims each action as soon as it receives it, then runs it alongside the others, so a long drain does not hold back an action on another target. Actions on the same target (the same node for `cordon`, `uncordon` and `drain`; the same workload, of the same kind, for `rollout-restart` and `scale`) run one at a time, in the order they were received. At most a few actions run at once (4 by default); the others wait. While a claimed action waits for its turn it sends progress whose `message` says what it is waiting for, at least every 30 seconds: this renews its lease, and `409` or `410` to it make the agent discard the action without running it and send no result. If the agent stops while a claimed action is still waiting, the action is not run and no result is sent: the backend expires it when the lease runs out. A `401` seen by any action stops the whole agent.
 
 When done, the agent sends `POST /v1/agent/actions/{id}/result`:
 
@@ -200,7 +210,7 @@ Every state change produces an audit log entry and a notification to the user wh
 
 The agent does not blindly trust the backend: it runs only actions that its own local policy also allows, so a compromised backend cannot do anything outside those limits.
 
-**Local policy.** A ConfigMap managed by the cluster team lists the allowed action types, namespaces and limits (for example `scale` up to 20 replicas at most). An action outside the policy is rejected with `status: rejected`. On top of that, the agent's ServiceAccount has RBAC limited to the verbs it needs.
+**Local policy.** A ConfigMap managed by the cluster team lists the allowed action types, workload kinds (Deployments only unless the team adds StatefulSets or DaemonSets, so upgrading the agent does not widen what a cluster allows), namespaces and limits (for example `scale` up to 20 replicas at most). An action outside the policy is rejected with `status: rejected`. On top of that, the agent's ServiceAccount has RBAC limited to the verbs it needs.
 
 **Idempotency.** Every action is identified by `action_id`. The agent annotates the modified resource with `thumbops.mobiletechnologies.cloud/last-action-id`: if it finds that ID already there, it does not repeat the action and sends the result again. This covers the case where the agent restarts between execution and sending the result.
 
