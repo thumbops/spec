@@ -86,6 +86,8 @@ Request:
 
 The `permissions` block has one entry per action type and is the result of a `SelfSubjectAccessReview` made by the agent: the app can thus disable in advance the actions that would fail for lack of RBAC.
 
+`last_action_id` is the most recent action whose result the agent has sent. Actions run concurrently (see **Concurrency**), so it is not necessarily the last action received; it is omitted until the agent has sent a result since it started.
+
 The backend never answers `426` to a heartbeat: an agent that is no longer supported keeps sending heartbeats (see "Errors and retries").
 
 Response:
@@ -128,7 +130,7 @@ Call: `GET /v1/agent/actions?wait=20`. Response `204` if nothing is there when t
 }
 ```
 
-In the MVP the list contains at most one action. `runbook` names the file and Git commit the action comes from, for auditing. `expires_at` is set to 2 minutes after approval: an action left in the queue while the agent was offline is no longer run.
+In the MVP the list contains at most one action. The agent does not wait for an action to finish before polling again: it claims the action and polls again right away (see **Concurrency**). `runbook` names the file and Git commit the action comes from, for auditing. `expires_at` is set to 2 minutes after approval: an action left in the queue while the agent was offline is no longer run.
 
 Parameters per action type, already resolved by the backend from the runbook and the user's choices:
 
@@ -145,7 +147,11 @@ In the runbook the drain fields are called `timeoutSeconds` and `deleteEmptyDirD
 
 Before running, the agent claims the action with `POST /v1/agent/actions/{id}/claim`; only a successful claim authorizes execution.
 
-The claim responds `200` (empty body) if the action is still valid, `404` if the action is unknown, `409` if it has already been claimed, `410` if it has expired or been canceled; in every case other than `200` the agent discards the action. When done, the agent sends `POST /v1/agent/actions/{id}/result`:
+The claim responds `200` (empty body) if the action is still valid, `404` if the action is unknown, `409` if it has already been claimed, `410` if it has expired or been canceled; in every case other than `200` the agent discards the action.
+
+**Concurrency.** The agent claims each action as soon as it receives it, then runs it alongside the others, so a long drain does not hold back an action on another target. Actions on the same target (the same node for `cordon`, `uncordon` and `drain`; the same deployment for `rollout-restart` and `scale`) run one at a time, in the order they were received. At most a few actions run at once (4 by default); the others wait. While a claimed action waits for its turn it sends progress whose `message` says what it is waiting for, at least every 30 seconds: this renews its lease, and `409` or `410` to it make the agent discard the action without running it and send no result. If the agent stops while a claimed action is still waiting, the action is not run and no result is sent: the backend expires it when the lease runs out. A `401` seen by any action stops the whole agent.
+
+When done, the agent sends `POST /v1/agent/actions/{id}/result`:
 
 ```json
 {
@@ -159,7 +165,7 @@ The claim responds `200` (empty body) if the action is still valid, `404` if the
 
 `status` is `succeeded`, `failed` (Kubernetes API error) or `rejected` (the agent refused the action, see the next section). For a restart, the result arrives when the rollout has started, not when it has completed; rollout status is a possible later improvement.
 
-**Progress.** A long action (today only `drain`) reports its progress while it runs with `POST /v1/agent/actions/{id}/progress`:
+**Progress.** A long action (today only `drain`) reports its progress while it runs, and a claimed action waiting for its turn (see **Concurrency**) reports that it is waiting, with `POST /v1/agent/actions/{id}/progress`:
 
 ```json
 {
@@ -183,7 +189,7 @@ The backend answers `200` (empty body), stores the progress for the dashboard an
 | --- | --- | --- |
 | `requested` | Backend | Requested from the app, waiting for approval if needed |
 | `approved` | Backend | Ready, visible to the agent until `expires_at` |
-| `claimed` | Agent (claim) | Running |
+| `claimed` | Agent (claim) | Running, or waiting for its turn in the agent |
 | `succeeded` / `failed` / `rejected` | Agent (result) | Finished |
 | `expired` | Backend | Not claimed before the deadline, or claimed and then 5 minutes without a result or a progress (each progress renews the lease) |
 | `cancelled` | Backend | Canceled by the user before the claim, or while it runs (the next progress gets `410`) |

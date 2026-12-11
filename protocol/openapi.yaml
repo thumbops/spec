@@ -317,9 +317,14 @@ paths:
     post:
       tags: [actions]
       operationId: sendProgress
-      summary: Report the progress of a claimed long action
+      summary: Report the progress of a claimed long or waiting action
       description: |
-        Sent for long actions only (today `drain`): right after the cordon,
+        Sent by a claimed action that waits for its turn (another action on
+        the same target is running, or the agent runs its maximum number of
+        actions): at least every 30 s, with a `message` saying what it waits
+        for and no `details`; `409` or `410` make the agent discard it
+        without running it.
+        Sent for long actions (today `drain`): right after the cordon,
         then when the counts change (at most once every 5 s) and at least
         every 30 s. Never retried, except the first progress of a resumed
         drain. Each accepted progress renews the lease of the claimed action
@@ -497,7 +502,12 @@ components:
             that would fail.
           propertyNames: { $ref: '#/components/schemas/ActionType' }
           additionalProperties: { type: boolean }
-        last_action_id: { $ref: '#/components/schemas/ActionID' }
+        last_action_id:
+          $ref: '#/components/schemas/ActionID'
+          description: |
+            The most recent action whose result the agent has sent. Actions
+            run concurrently, so it is not necessarily the last one received.
+            Omitted until the agent has sent a result since it started.
     HeartbeatResponse:
       type: object
       required: [server_time, poll, min_agent_version]
@@ -527,7 +537,7 @@ components:
       properties:
         actions:
           type: array
-          description: At most one action in the MVP.
+          description: At most one action in the MVP. The agent claims it and polls again without waiting for it to finish.
           items: { $ref: '#/components/schemas/Action' }
         status_requested:
           type: boolean
