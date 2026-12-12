@@ -66,7 +66,7 @@
         },
         "approval": { "enum": ["single", "two-person"] },
         "cooldown": {
-          "description": "Minimum time between two runs on the same resource, for example 10m. Minimum 1m (semantic check).",
+          "description": "Minimum time between two runs of this runbook on the same target (cluster, runbook name, workload with its kind or node), counted from approval, for example 10m. Actions that never touched the cluster (expired or cancelled before the claim, rejected by the local policy) do not count. Minimum 1m (semantic check). See schema.md, Cooldown.",
           "type": "string",
           "pattern": "^[0-9]+(s|m|h)$"
         }
