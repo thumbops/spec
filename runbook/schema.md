@@ -50,11 +50,21 @@ A file contains a single runbook. A typical repository has one directory per tea
 | `spec.action.type` | Yes | `rollout-restart`, `scale`, `cordon`, `uncordon`, `drain` |
 | `spec.action.params` | For scale; optional for drain | Scale: `min` and `max` replicas (0–1000). Drain: `timeoutSeconds` (30–3600, default 600), `deleteEmptyDirData` (default false) |
 | `spec.approval` | Yes | `single` or `two-person` |
-| `spec.cooldown` | No | Duration such as `30s`, `10m`, `1h`; minimum 1 minute |
+| `spec.cooldown` | No | Duration such as `30s`, `10m`, `1h`; minimum 1 minute. Minimum time between two runs of this runbook on the same target (see **Cooldown**) |
 
 Restart and scale act on exactly one workload in `namespace`: a Deployment, a StatefulSet or a DaemonSet (restart only). The cluster's local policy allows Deployments only unless its team adds the other kinds.
 
 For scale the user picks the number of replicas in the app, but only between `min` and `max`. For drain, `deleteEmptyDirData` is false by default because deleting `emptyDir` volumes can lose temporary data.
+
+### Cooldown
+
+The cooldown keeps a runbook from being run again on the same target too soon, for example while a restart is still rolling out. The backend enforces it when an action is approved; the agent does not know about it.
+
+- **Scope.** A cooldown applies to one cluster, one runbook and one target. The runbook is identified by its `metadata.name`, not by the Git commit, so editing the file does not reset a running cooldown. The target is the workload with its kind (a Deployment, a StatefulSet and a DaemonSet with the same name are different targets) or the node. Two different runbooks on the same workload have independent cooldowns, and so do the same runbook on two clusters or on two nodes.
+- **Start.** The cooldown starts when the action is approved and queued for the agent, and ends at approval time plus `cooldown`. Until then, a new action of the same runbook on the same target is refused, and the refusal says when it will be allowed again.
+- **Outcomes.** Only actions that may have touched the cluster keep the cooldown: `succeeded`, `failed`, and `expired` or `cancelled` after the agent claimed them. An action that never touched the cluster releases it at once: `expired` without a claim (for example while the agent was offline), `cancelled` before the claim, and `rejected` by the agent's local policy. This way the on-call can retry right away when the agent was down, without waiting for a cooldown that protected nothing.
+
+A runbook without `cooldown` has no cooldown.
 
 ## Validation rules
 
